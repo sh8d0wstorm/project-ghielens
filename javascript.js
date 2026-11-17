@@ -1,3 +1,83 @@
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+import {
+  addDoc,
+  collection,
+  deleteDoc,
+  doc,
+  getDocs,
+  getFirestore,
+  onSnapshot,
+  updateDoc
+} from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+import {
+  getAuth,
+  signInWithEmailAndPassword,
+  signOut
+} from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+
+// ===== DUPLICATE PLACE CLEANUP =====
+async function removeDuplicatePlaces() {
+  console.log("🧹 STARTING DUPLICATE CLEANUP...");
+
+  const snapshot = await getDocs(collection(db, "places"));
+
+  const seen = new Map();
+  const duplicates = [];
+
+  snapshot.forEach((documentSnapshot) => {
+    const data = documentSnapshot.data();
+
+    if (!data.name) return;
+
+    // Normalize the address so formatting differences don't create separate entries
+    const normalizedAddress = String(data.name)
+      .toLowerCase()
+      .trim()
+      .replace(/\s+/g, " ")
+      .replace(/\s*,\s*/g, ",")
+      .replace(/\s*-\s*/g, "-");
+
+    console.log(
+      "Checking:",
+      data.name,
+      "→",
+      normalizedAddress
+    );
+
+    if (seen.has(normalizedAddress)) {
+      duplicates.push(documentSnapshot.id);
+
+      console.log(
+        "🗑️ DUPLICATE FOUND:",
+        data.name,
+        "ID:",
+        documentSnapshot.id
+      );
+    } else {
+      seen.set(normalizedAddress, documentSnapshot.id);
+    }
+  });
+
+  console.log("📋 Firebase documents:", snapshot.size);
+  console.log("🗑️ Duplicates found:", duplicates.length);
+
+  // Delete duplicates
+  for (const duplicateId of duplicates) {
+    try {
+      await deleteDoc(doc(db, "places", duplicateId));
+      console.log("✅ Deleted duplicate:", duplicateId);
+    } catch (error) {
+      console.error(
+        "❌ Could not delete duplicate:",
+        duplicateId,
+        error
+      );
+    }
+  }
+
+  console.log("🎉 DUPLICATE CLEANUP FINISHED");
+}
 // ===== STATE =====
 let adminMode = false;   // true = admin features enabled
 let activePlace = null;  // currently selected place
@@ -5,9 +85,13 @@ let markers = [];        // leaflet markers on map
 let isAdding = false;    // future: add-mode state
 let editingPlace = null; // currently edited place
 let places = [];
+let sharedKeywords = [];
 let fuse; // declare first
 let isImporting = false; // prevent snapshot updates during import
-// ===== DATA =====
+
+const photoFolderUrl = "file:///C:/Users/junoz/OneDrive%20-%20Ghielens/data/100%20jaar/aaa";
+
+// ===== DATA AND SERVICE CONFIGURATION =====
 const firebaseConfig = {
   apiKey: "AIzaSyDX-AIGkfhSEfBRDt-SRrJyVWRlmtxs7qE",
   authDomain: "project-ghielens.firebaseapp.com",
@@ -16,9 +100,21 @@ const firebaseConfig = {
   messagingSenderId: "720120279485",
   appId: "1:720120279485:web:96b0791f6206dad21ea2d4"
 };
-firebase.initializeApp(firebaseConfig);
-const db = firebase.firestore();
-console.log(firebase.app().options.projectId);
+const app = initializeApp(firebaseConfig);
+const db = getFirestore(app, "default");
+const auth = getAuth(app);
+const SUPABASE_URL = "https://ekhxcltruzmufagywohk.supabase.co";
+const SUPABASE_PUBLISHABLE_KEY = "sb_publishable_CaBc-GUPScR3dWAtxRW5GQ_S2FfB6HW";
+const SUPABASE_BUCKET = "place-photos";
+const supabase = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
+  accessToken: async () => {
+    const user = auth.currentUser;
+    return user ? user.getIdToken() : null;
+  }
+});
+console.log(app.options.projectId, "Firestore database: default");
+
+// ===== FUZZY SEARCH SETUP =====
 function initFuse() {
   fuse = new Fuse(places, {
     keys: ["name", "keyword", "latString", "ingString"],
@@ -27,12 +123,28 @@ function initFuse() {
   });
 }
 
+// ===== COORDINATE NORMALIZATION AND EXTRACTION =====
 function normalizePlaceCoordinates(place) {
   place.lat = parseCoord(place.lat);
   place.ing = parseCoord(place.ing);
-  place.latString = place.lat != null ? String(place.lat) : "";
-  place.ingString = place.ing != null ? String(place.ing) : "";
+
   return place;
+}
+
+function normalizeKeywordList(...values) {
+  const keywords = values
+    .flatMap(value => Array.isArray(value) ? value : [value])
+    .flatMap(value => String(value || "").split(/[,;\n|]+/))
+    .map(keyword => keyword.trim())
+    .filter(Boolean);
+  const seen = new Set();
+
+  return keywords.filter(keyword => {
+    const normalized = keyword.toLocaleLowerCase();
+    if (seen.has(normalized)) return false;
+    seen.add(normalized);
+    return true;
+  });
 }
 
 function parseCoord(value) {
@@ -122,70 +234,287 @@ function extractLatLngFromRow(row) {
   return { lat: null, ing: null };
 }
 
-async function loadPlaces() {
+// ===== FIRESTORE PLACE SYNC =====
+function loadPlaces() {
+  console.log("Loading places...");
   console.log("🔥 loadPlaces() CALLED");
-  try {
-    // 1. Use the traditional v8 syntax to get the collection
-    const querySnapshot = await db.collection("places").get();
-    
-    console.log("Snapshot size:", querySnapshot.size);
-    
-    if (querySnapshot.empty) {
-      console.log("No documents found in Firebase path! Check your collection name.");
-      return;
-    }
+  // FIX: Collection changed from "locations" to "places" to match your add/edit methods
+  onSnapshot(collection(db, "places"), (snapshot) => {
+    console.log("Snapshot size:", snapshot ? snapshot.size : 0);
 
-    const firebasePlaces = [];
+      if (isImporting) {
+        console.log("⏸️ Skipping render during Excel import");
+        return;
+      }
 
-    // 2. Loop through the documents using traditional Firestore forEach
-    querySnapshot.forEach((doc) => {
+      if (!snapshot || snapshot.size === 0) {
+        console.warn("No documents found in Firebase path! Check your collection name.");
+        initFuse();
+        renderPlaces(places);
+        return;
+      }
+
+      // Clear old markers only when we have new snapshot data
+      markers.forEach(marker => map.removeLayer(marker));
+      markers = [];
+
+      // Build firebasePlaces from snapshot
+      const firebasePlaces = snapshot.docs.map(doc => {
       const data = doc.data();
-      firebasePlaces.push({
+      
+      // Pull coordinates using your custom structural fallback function
+      const { lat, ing } = getCoordinates(data);
+
+      console.log("Firebase doc coordinates:", {
         id: doc.id,
-        lat: data.lat,
-        lng: data.ing, // Accounts for the 'ing' typo in your database
-        name: data.name,
-        description: data.description,
-        image: data.image
+        raw: data,
+        lat,
+        ing
       });
+
+      const place = normalizePlaceCoordinates({
+        id: doc.id,
+        name: data.name || "Untitled",
+        lat,
+        ing,
+        description: data.description || "",
+        image: sanitizeImageArray(data.image || data.images || data.img || ""),
+        keyword: normalizeKeywordList(data.keyword, data.keywords)
+      });
+
+      // Render Leaflet marker safely if coordinate data evaluates successfully
+      if (place.lat !== null && place.ing !== null) {
+          // Leaflet expects [latitude, longitude]
+        const marker = L.marker([place.lat, place.ing])
+  .addTo(map);
+
+place.marker = marker;
+
+marker.on("click", () => {
+  showDetails(place);
+});
+
+markers.push(marker);
+      } else {
+          console.warn(`Place ID ${doc.id} skipped: Invalid coordinates`, data);
+      }
+
+      return place;
     });
 
-    console.log("Loaded automatically from Firebase:", firebasePlaces);
-    
-    // 3. Pass the data to your rendering function
-    renderPlaces(firebasePlaces);
+    // Replace places completely with Firebase data (no duplicates)
+    places = firebasePlaces
+      .sort((a, b) =>
+        String(a.name || "").localeCompare(
+          String(b.name || ""),
+          "nl",
+          { sensitivity: "base" }
+        )
+      );
 
+    console.log("✅ Loaded from Firebase. Total places:", places.length, places.map(p => p.name));
+
+    if (!fuse) initFuse(); else fuse.setCollection(places);
+    applyPlaceFilters();
+  }, (err) => {
+    console.error("Firebase subscription error:", err);
+  });
+}
+
+function loadSharedKeywords() {
+  onSnapshot(collection(db, "keywords"), snapshot => {
+    sharedKeywords = snapshot.docs.map(document => ({
+      id: document.id,
+      name: document.data().name
+    }));
+
+    renderSharedKeywords();
+  });
+}
+
+function renderSharedKeywords() {
+  keywordOptionsContainer.innerHTML = "";
+  adminKeywordList.innerHTML = "";
+
+  sharedKeywords.forEach(keyword => {
+    const label = document.createElement("label");
+    const checkbox = document.createElement("input");
+
+    checkbox.type = "checkbox";
+    checkbox.value = keyword.name;
+
+    label.appendChild(document.createTextNode(" " + keyword.name));
+    label.appendChild(checkbox);
+    keywordOptionsContainer.appendChild(label);
+
+    const adminItem = document.createElement("div");
+    const name = document.createElement("span");
+    const deleteButton = document.createElement("button");
+
+    name.textContent = keyword.name;
+    deleteButton.textContent = "Verwijderen";
+    deleteButton.type = "button";
+    deleteButton.addEventListener("click", () => {
+      deleteSharedKeyword(keyword.id);
+    });
+
+    adminItem.appendChild(name);
+    adminItem.appendChild(deleteButton);
+    adminKeywordList.appendChild(adminItem);
+  });
+}
+
+async function addSharedKeyword() {
+  if (!adminMode) return;
+
+  const name = newKeywordInput.value.trim();
+
+  if (!name) return;
+
+  const alreadyExists = sharedKeywords.some(keyword =>
+    keyword.name.toLocaleLowerCase("nl") === name.toLocaleLowerCase("nl")
+  );
+
+  if (alreadyExists) {
+    alert("Dit trefwoord bestaat al.");
+    return;
+  }
+
+  try {
+    await addDoc(collection(db, "keywords"), { name });
+    newKeywordInput.value = "";
   } catch (error) {
-    console.error("Firebase read failed:", error);
+    console.error("Fout bij toevoegen trefwoord:", error);
+    alert("Het trefwoord kon niet worden toegevoegd.");
   }
 }
 
-// ===== MAP =====
+async function deleteSharedKeyword(keywordId) {
+  if (!adminMode) return;
+
+  const confirmed = confirm(
+    "Weet je zeker dat je dit trefwoord wilt verwijderen?"
+  );
+
+  if (!confirmed) return;
+
+  try {
+    await deleteDoc(doc(db, "keywords", keywordId));
+  } catch (error) {
+    console.error("Fout bij verwijderen trefwoord:", error);
+    alert("Het trefwoord kon niet worden verwijderd.");
+  }
+}
+
+// ===== MAP SETUP =====
 const map = L.map('map').setView([51.2194, 4.4025], 13);
 
 L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-  attribution: '&copy; OpenStreetMap contributors'
+    attribution: '&copy; OpenStreetMap contributors'
 }).addTo(map);
 
-// Layer group to manage simple marker overwrites (used by file override and one-off loads)
-const markerLayerGroup = L.layerGroup().addTo(map);
-
 map.on("click", function(e) {
-  if (!adminMode || !isAdding) return;
+    if (!adminMode || !isAdding) return;
 
-  document.getElementById("m_lat").value = e.latlng.lat;
-  document.getElementById("m_ing").value = e.latlng.lng;
+    document.getElementById("m_lat").value = e.latlng.lat;
+    document.getElementById("m_ing").value = e.latlng.lng;
+    document.getElementById("addModal").style.display = "block";
 
-  document.getElementById("addModal").style.display = "block";
+    isAdding = false;
+});
 
-  isAdding = false;
+// ===== CURRENT LOCATION =====
+let myLocationMarker = null;
+let myLocationCircle = null;
+let locationWatcher = null;
+
+// Red version of the original Leaflet pin
+const redLocationIcon = L.icon({
+    iconUrl: "https://raw.githubusercontent.com/pointhi/leaflet-color-markers/master/img/marker-icon-red.png",
+    shadowUrl: "https://cdnjs.cloudflare.com/ajax/libs/leaflet/0.7.7/images/marker-shadow.png",
+    iconSize: [25, 41],
+    iconAnchor: [12, 41],
+    popupAnchor: [1, -34],
+    shadowSize: [41, 41]
+});
+
+document.getElementById("locateMe").addEventListener("click", function () {
+    if (!navigator.geolocation) {
+        alert("Your browser does not support location sharing.");
+        return;
+    }
+
+    if (locationWatcher !== null) {
+        navigator.geolocation.clearWatch(locationWatcher);
+    }
+
+    locationWatcher = navigator.geolocation.watchPosition(
+        function (position) {
+            const lat = position.coords.latitude;
+            const lng = position.coords.longitude;
+            const accuracy = position.coords.accuracy;
+            const location = [lat, lng];
+
+            const popupContent =
+                `You are here<br>Accuracy radius: ±${Math.round(accuracy)} metres`;
+
+            if (!myLocationMarker) {
+                myLocationMarker = L.marker(location, {
+                    icon: redLocationIcon
+                }).addTo(map);
+
+                myLocationMarker
+                    .bindPopup(popupContent)
+                    .openPopup();
+
+                myLocationCircle = L.circle(location, {
+                    radius: accuracy,
+                    color: "#d32f2f",
+                    fillColor: "#f44336",
+                    fillOpacity: 0.12
+                }).addTo(map);
+
+                map.setView(location, 16);
+            } else {
+                myLocationMarker.setLatLng(location);
+                myLocationMarker.setPopupContent(popupContent);
+
+                myLocationCircle.setLatLng(location);
+                myLocationCircle.setRadius(accuracy);
+            }
+        },
+        function (error) {
+            if (error.code === 1) {
+                alert("Please allow location access in your browser.");
+            } else if (error.code === 2) {
+                alert("Your location is currently unavailable.");
+            } else {
+                alert("Getting your location took too long. Please try again.");
+            }
+
+            if (locationWatcher !== null) {
+                navigator.geolocation.clearWatch(locationWatcher);
+                locationWatcher = null;
+            }
+        },
+        {
+            enableHighAccuracy: true,
+            maximumAge: 5000,
+            timeout: 15000
+        }
+    );
 });
 // ===== UI ELEMENTS =====
 const listContainer = document.getElementById("list");
 const detailsContainer = document.getElementById("details");
-const searchInput = document.getElementById("search");
-
-// ===== FUNCTIONS =====
+const streetSearchInput = document.getElementById("streetSearch");
+const keywordOptionsContainer = document.getElementById("keywordOptions");
+const keywordAdmin = document.getElementById("keywordAdmin");
+const newKeywordInput = document.getElementById("newKeyword");
+const addKeywordBtn = document.getElementById("addKeywordBtn");
+const adminKeywordList = document.getElementById("adminKeywordList");
+addKeywordBtn.addEventListener("click", addSharedKeyword);
+// ===== IMAGE URL NORMALIZATION =====
 function normalizeImageList(value) {
   if (!value) return [];
 
@@ -221,118 +550,104 @@ function normalizeImageList(value) {
     .filter(item => item !== "");
 }
 
+function sanitizeImageArray(value) {
+  const images = normalizeImageList(value);
+
+  return images.filter(image => {
+    if (!image || typeof image !== "string") return false;
+
+    const trimmed = image.trim();
+    if (!trimmed) return false;
+
+    const isHttpUrl = /^https?:\/\//i.test(trimmed);
+    const isDataUrl = /^data:/i.test(trimmed);
+    const isBlobUrl = /^blob:/i.test(trimmed);
+    const isRelativeAsset = trimmed.startsWith("images/") || trimmed.startsWith("./") || trimmed.startsWith("/");
+    const isLocalFileUrl = /^file:\/\//i.test(trimmed) || /^[a-zA-Z]:[\\/]/.test(trimmed);
+
+    if (isHttpUrl || isDataUrl || isBlobUrl || isRelativeAsset) {
+      return true;
+    }
+
+    if (isLocalFileUrl) {
+      console.warn("Ignoring local file URL in saved image data:", trimmed);
+      return false;
+    }
+
+    console.warn("Ignoring unsupported image value in saved image data:", trimmed);
+    return false;
+  });
+}
+
 function getImagesForPlace(place) {
   if (!place) return [];
 
   const rawImages = place.images || place.image || place.img || [];
-  const images = normalizeImageList(rawImages);
+  const images = sanitizeImageArray(rawImages);
 
-  if (images.length) {
-    return images.map(image => {
-      if (/^(https?:)?\/\//i.test(image) || image.startsWith("data:")) {
-        return image;
-      }
+  return images.filter(image => {
+    const trimmed = String(image).trim();
+    if (!trimmed) return false;
 
-      if (image.startsWith("images/") || image.startsWith("./") || image.startsWith("/")) {
-        return image;
-      }
-
-      return `images/${encodeURI(image)}`;
-    });
-  }
-
-  if (!place.name) return [];
-
-  const baseName = String(place.name).trim();
-  const extList = [".jpg", ".jpeg", ".png", ".webp", ".gif"];
-  const found = [];
-  let stopLooking = false;
-
-  for (let i = 0; i <= 20 && !stopLooking; i++) {
-    const suffix = i === 0 ? "" : `_${i}`;
-
-    for (const ext of extList) {
-      const candidate = `images/${encodeURI(baseName + suffix + ext)}`;
-      const img = new Image();
-      img.src = candidate;
-
-      if (img.complete && img.naturalWidth > 0) {
-        found.push(candidate);
-        continue;
-      }
-
-      if (i > 0 && !found.includes(candidate)) {
-        // keep scanning numbered versions until there are no more matches
-      }
+    if (/^https?:\/\//i.test(trimmed) || /^data:/i.test(trimmed) || /^blob:/i.test(trimmed)) {
+      return true;
     }
 
-    const baseCandidate = `images/${encodeURI(baseName + (i === 0 ? "" : `_${i}`) + ".jpg")}`;
-    const altCandidate = `images/${encodeURI(baseName + (i === 0 ? "" : `_${i}`) + ".jpeg")}`;
-    const pngCandidate = `images/${encodeURI(baseName + (i === 0 ? "" : `_${i}`) + ".png")}`;
-    const webpCandidate = `images/${encodeURI(baseName + (i === 0 ? "" : `_${i}`) + ".webp")}`;
-    const gifCandidate = `images/${encodeURI(baseName + (i === 0 ? "" : `_${i}`) + ".gif")}`;
-
-    const variants = [baseCandidate, altCandidate, pngCandidate, webpCandidate, gifCandidate];
-    const hasAnyMatch = variants.some(path => {
-      const probe = new Image();
-      probe.src = path;
-      return probe.complete && probe.naturalWidth > 0;
-    });
-
-    if (!hasAnyMatch && i > 0) {
-      stopLooking = true;
+    if (trimmed.startsWith("images/") || trimmed.startsWith("./") || trimmed.startsWith("/")) {
+      return true;
     }
 
-    if (i === 0 && !hasAnyMatch) {
-      continue;
-    }
-  }
-
-  return [...new Set(found)];
+    console.warn("Dropping invalid image reference before gallery render:", trimmed);
+    return false;
+  });
 }
 
 console.log("getImagesForPlace() function defined.");
 
+// ===== IMAGE GALLERY =====
 function buildGalleryHtml(imageUrls) {
   if (!imageUrls || imageUrls.length === 0) return "";
 
-  const slides = imageUrls.map((url, index) => `
-    <div class="gallery-slide ${index === 0 ? "active" : ""}" data-index="${index}">
-      <img src="${url}" alt="${index + 1}" onerror="this.style.display='none'">
-    </div>
+  const safeUrls = imageUrls.map(String);
+  const dots = safeUrls.map((url, index) => `
+    <button type="button" class="gallery-dot ${index === 0 ? "active" : ""}" data-index="${index}" data-url="${url}" aria-label="Go to image ${index + 1}"></button>
   `).join("");
-
-  const dots = imageUrls.map((_, index) => `
-    <button type="button" class="gallery-dot ${index === 0 ? "active" : ""}" data-index="${index}" aria-label="Go to image ${index + 1}"></button>
-  `).join("");
-
-  const arrows = imageUrls.length > 1 ? `
-    <button type="button" class="gallery-arrow gallery-prev" aria-label="Previous image">‹</button>
-    <button type="button" class="gallery-arrow gallery-next" aria-label="Next image">›</button>
-  ` : "";
 
   return `
-    <div class="image-gallery" data-current="0" data-total="${imageUrls.length}">
-      <div class="gallery-track">
-        ${slides}
-      </div>
-      ${arrows}
+    <div class="image-gallery" data-current="0" data-total="${safeUrls.length}">
+      <img class="gallery-main-image" src="${safeUrls[0]}" alt="Image 1" onerror="this.style.display='none'">
       <div class="gallery-dots">${dots}</div>
     </div>
   `;
 }
 
+function getGalleryImageUrls(gallery) {
+  if (!gallery) return [];
+  if (Array.isArray(gallery.__imageUrls) && gallery.__imageUrls.length) {
+    return gallery.__imageUrls;
+  }
+
+  return Array.from(gallery.querySelectorAll(".gallery-dot"))
+    .map(dot => dot.dataset.url || "")
+    .filter(Boolean);
+}
+
 function setGalleryIndex(gallery, index) {
   if (!gallery) return;
 
-  const slides = gallery.querySelectorAll(".gallery-slide");
-  const dots = gallery.querySelectorAll(".gallery-dot");
-  const total = slides.length || 1;
-  const safeIndex = ((index % total) + total) % total;
+  const imageUrls = getGalleryImageUrls(gallery);
+  const total = imageUrls.length || Number(gallery.dataset.total || 0);
+  const safeIndex = total > 0 ? ((index % total) + total) % total : 0;
 
-  slides.forEach((slide, i) => {
-    slide.classList.toggle("active", i === safeIndex);
-  });
+  const mainImage = gallery.querySelector(".gallery-main-image");
+  const dots = gallery.querySelectorAll(".gallery-dot");
+
+  if (mainImage && imageUrls.length) {
+    const imageUrl = imageUrls[safeIndex];
+    mainImage.src = imageUrl;
+    mainImage.alt = `Image ${safeIndex + 1}`;
+    mainImage.style.display = "block";
+  }
 
   dots.forEach((dot, i) => {
     dot.classList.toggle("active", i === safeIndex);
@@ -350,26 +665,17 @@ function attachGalleryControls(popupElement) {
   const total = Number(gallery.dataset.total || 0);
   if (total <= 1) return;
 
-  const prevBtn = popupElement.querySelector(".gallery-prev");
-  const nextBtn = popupElement.querySelector(".gallery-next");
+  gallery.__imageUrls = Array.from(gallery.querySelectorAll(".gallery-dot"))
+    .map(dot => dot.dataset.url || "")
+    .filter(Boolean);
 
-  prevBtn?.addEventListener("click", () => {
-    const current = Number(gallery.dataset.current || 0);
-    setGalleryIndex(gallery, current - 1);
-  });
-
-  nextBtn?.addEventListener("click", () => {
-    const current = Number(gallery.dataset.current || 0);
-    setGalleryIndex(gallery, current + 1);
-  });
-
-  popupElement.querySelectorAll(".gallery-dot").forEach(dot => {
-    dot.addEventListener("click", () => {
+  gallery.querySelectorAll(".gallery-dot").forEach(dot => {
+    dot.onclick = () => {
       setGalleryIndex(gallery, Number(dot.dataset.index || 0));
-    });
+    };
   });
 }
-// ===== PLACE DISPLAY =====
+// ===== PLACE DETAILS DISPLAY =====
 function showDetails(place) {
   if (activePlace === place) {
     activePlace = null;
@@ -383,6 +689,7 @@ function showDetails(place) {
 
   activePlace = place;
   const imageUrls = getImagesForPlace(place);
+  console.info(`Showing details for ${place.name} with ${imageUrls.length} valid image URL(s):`, imageUrls);
 
   if (place.marker) {
     // Keep the marker centered when opening details
@@ -390,15 +697,15 @@ function showDetails(place) {
       map.setView([place.lat, place.ing], 17);
     }
 
-    const imagesHtml = imageUrls.length
-      ? imageUrls.map(url => `<img src="${url}" class="popup-image" onerror="this.style.display='none'">`).join("")
+    const directImagesHtml = imageUrls.length
+      ? imageUrls.map(url => `<img src="${url}" class="popup-image" alt="${place.name}" onerror="this.style.display='none'">`).join("")
       : "";
 
     const popupContent = `
       <div class="location-popup">
         <h3>${place.name}</h3>
 
-        ${buildGalleryHtml(imageUrls)}
+        ${buildGalleryHtml(imageUrls) || `<div class="detail-image-stack">${directImagesHtml}</div>`}
 
         <p>${place.description || ""}</p>
 
@@ -409,14 +716,20 @@ function showDetails(place) {
       </div>
     `;
 
-    place.marker
-      .bindPopup(popupContent)
-      .openPopup();
-
     place.marker.once("popupopen", () => {
       const popup = place.marker.getPopup().getElement();
 
       if (!popup) return;
+
+      const popupContentElement = popup.querySelector(".leaflet-popup-content");
+      if (popupContentElement) {
+        ["touchstart", "touchmove", "touchend", "pointerdown", "pointermove", "pointerup"]
+          .forEach(eventName => {
+            popupContentElement.addEventListener(eventName, event => {
+              event.stopPropagation();
+            });
+          });
+      }
 
       attachGalleryControls(popup);
 
@@ -435,12 +748,19 @@ function showDetails(place) {
         });
       }
     });
+
+    // Register the popup handler before opening it. Leaflet can fire
+    // `popupopen` immediately, so registering afterward leaves the gallery
+    // dots visible but without click handlers.
+    place.marker
+      .bindPopup(popupContent)
+      .openPopup();
   }
 
   // Details should only appear in the map popup; the sidebar detail panel stays empty.
   detailsContainer.innerHTML = "";
 }
-// ===== ADD LOCATION =====
+// ===== ADD LOCATION MODAL =====
 function startAddLocation() {
   if (!adminMode) return;
   document.getElementById("addModal").style.display = "block";
@@ -471,7 +791,7 @@ function confirmAdd() {
       .filter(k => k !== "")
   });
 
- db.collection("places").add(newPlace).then(docRef => {
+ addDoc(collection(db, "places"), newPlace).then(docRef => {
 
   newPlace.id = docRef.id;
 
@@ -504,7 +824,8 @@ function clearDetails() {
   detailsContainer.innerHTML = "";
   activePlace = null;
 }
-// ===== ADMIN EDITING =====
+
+// ===== ADMIN PLACE MANAGEMENT =====
 function editLocation(place) {
   editingPlace = place;
 
@@ -537,7 +858,7 @@ function confirmEdit() {
     .map(k => k.trim())
     .filter(k => k !== "");
 
-  db.collection("places").doc(editingPlace.id).update({
+  updateDoc(doc(db, "places", editingPlace.id), {
     name: editingPlace.name,
     lat: editingPlace.lat,
     ing: editingPlace.ing,
@@ -554,11 +875,12 @@ function closeEditModal() {
   document.getElementById("editModal").style.display = "none";
 }
 function deleteLocation(place) {
-  db.collection("places").doc(place.id).delete().then(() => {
+  deleteDoc(doc(db, "places", place.id)).then(() => {
     loadPlaces();
   });
 }
 
+// ===== ADMIN UI =====
 function updateUI() {
   const addBtn = document.getElementById("addBtn");
   const excelFile = document.getElementById("excelFile");
@@ -567,7 +889,9 @@ function updateUI() {
   const passwordInput = document.getElementById("password");
 
   if (addBtn) addBtn.style.display = adminMode ? "inline-block" : "none";
+  if (keywordAdmin) keywordAdmin.style.display = adminMode ? "block" : "none";
   if (excelFile) excelFile.style.display = adminMode ? "block" : "none";
+  if (excelFile) excelFile.disabled = !adminMode;
 
   if (loginForm) loginForm.style.display = adminMode ? "none" : "block";
   document.getElementById("logoutBtn").style.display =
@@ -593,9 +917,30 @@ function updateUI() {
   }
 }
 
+// ===== PLACE LIST RENDERING =====
 function renderPlaces(list) {
-  console.log("🟢 renderPlaces called with:", Array.isArray(list) ? list.length : typeof list, "places");
+  console.log(
+    "renderPlaces called with:",
+    Array.isArray(list) ? list.length : typeof list,
+    "places"
+  );
+
   console.log("📋 places currently contains:", places.length);
+
+  // Always sort the visible list alphabetically
+  list = [...list].sort((a, b) =>
+    String(a.name || "").localeCompare(
+      String(b.name || ""),
+      "nl",
+      {
+        sensitivity: "base",
+        numeric: true
+      }
+    )
+  );
+
+  console.log("🔤 SORTED LIST:", list.map(place => place.name));
+
   listContainer.innerHTML = "";
 
   markers.forEach(m => map.removeLayer(m));
@@ -632,169 +977,325 @@ function renderPlaces(list) {
 }
 
 // ===== SEARCH =====
-function searchPlaces(query) {
-  const text = query.trim();
-  if (!text) {
-    return renderPlaces(places);
-  }
 
-  const coordinateMatch = text.match(/^(-?\d+(?:[.,]\d+)?)\s*[ ,]\s*(-?\d+(?:[.,]\d+)?)$/);
-  if (coordinateMatch) {
-    const lat = parseCoord(coordinateMatch[1]);
-    const ing = parseCoord(coordinateMatch[2]);
+function applyPlaceFilters() {
+    const streetQuery = streetSearchInput.value
+        .trim()
+        .toLocaleLowerCase("nl");
 
-    if (lat != null && ing != null) {
-      const exactMatches = places.filter(place => {
-        const plat = parseCoord(place.lat);
-        const ping = parseCoord(place.ing);
-        return plat != null && ping != null && Math.abs(plat - lat) < 0.000001 && Math.abs(ping - ing) < 0.000001;
-      });
+    const selectedKeywords = [
+        ...keywordOptionsContainer.querySelectorAll(
+            'input[type="checkbox"]:checked'
+        )
+    ].map(input => input.value.toLocaleLowerCase("nl"));
 
-      if (exactMatches.length) {
-        return renderPlaces(exactMatches);
-      }
+    const filteredPlaces = places.filter(place => {
+        const address = String(place.name || "")
+            .toLocaleLowerCase("nl");
 
-      let closest = null;
-      let minDistance = Infinity;
-      places.forEach(place => {
-        const plat = parseCoord(place.lat);
-        const ping = parseCoord(place.ing);
-        if (plat == null || ping == null) return;
-        const distance = (plat - lat) ** 2 + (ping - ing) ** 2;
-        if (distance < minDistance) {
-          minDistance = distance;
-          closest = place;
-        }
-      });
+        const placeKeywords = normalizeKeywordList(
+            place.keyword
+        ).map(keyword => keyword.toLocaleLowerCase("nl"));
 
-      if (closest) {
-        return renderPlaces([closest]);
-      }
-    }
-  }
+        const matchesStreet =
+            !streetQuery || address.includes(streetQuery);
 
-  if (!fuse) {
-    initFuse();
-  }
+        const matchesKeyword =
+            selectedKeywords.length === 0 ||
+            selectedKeywords.some(keyword =>
+                placeKeywords.includes(keyword)
+            );
 
-  const result = fuse.search(text);
-  renderPlaces(result.map(r => r.item));
+        return matchesStreet && matchesKeyword;
+    });
+
+    renderPlaces(filteredPlaces);
 }
 
-searchInput.addEventListener("input", () => {
-  searchPlaces(searchInput.value);
-});
-// ===== LOGIN SYSTEM =====
-function login() {
-  const pw = document.getElementById("password").value;
-  console.log("login() called, password entered:", pw);
+// Update results when the street search changes.
+streetSearchInput.addEventListener("input", applyPlaceFilters);
 
-  if (pw === "ghielens1927") {
-    console.log("login successful");
+// Update results when a keyword checkbox changes.
+keywordOptionsContainer.addEventListener("change", applyPlaceFilters);
+
+// ===== ADMIN AUTHENTICATION =====
+
+async function login() {
+  const password = document.getElementById("password").value;
+
+  try {
+    await signInWithEmailAndPassword(
+      auth,
+      "juno.denis2008@gmail.com",
+      password
+    );
+
     adminMode = true;
     updateUI();
-  } else {
-    console.log("login failed: incorrect password");
+
+  } catch (error) {
+    console.error("Firebase login error:", error);
+    alert("Onjuist wachtwoord.");
   }
 }
 
-function logout() {
+async function logout() {
+  await signOut(auth);
   adminMode = false;
   updateUI();
 }
 
+// ===== SUPABASE IMAGE STORAGE =====
+async function uploadImageToSupabase(image) {
+  if (!auth.currentUser) {
+    throw new Error("Sign in with the Firebase admin account before uploading pictures.");
+  }
+  if (SUPABASE_PUBLISHABLE_KEY === "PASTE_SUPABASE_PUBLISHABLE_KEY_HERE") {
+    throw new Error("Set SUPABASE_PUBLISHABLE_KEY in javascript.js to the Supabase publishable key.");
+  }
+
+  const filePath = `places/${crypto.randomUUID()}-${image.name}`;
+  const { data, error } = await supabase.storage
+    .from(SUPABASE_BUCKET)
+    .upload(filePath, image.blob, {
+      contentType: image.blob.type || "application/octet-stream"
+    });
+
+  if (error) throw error;
+
+  const { data: { publicUrl } } = supabase.storage
+    .from(SUPABASE_BUCKET)
+    .getPublicUrl(data.path);
+
+  return publicUrl;
+}
+
+function normalizeAddressKey(address) {
+  return String(address || "").trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+// ===== EXCEL WORKBOOK IMPORT =====
 window.addEventListener("load", () => {
   const excelFileInput = document.getElementById("excelFile");
+  if (!excelFileInput) return;
 
-  if (excelFileInput) {
-    excelFileInput.addEventListener("change", function (e) {
-      if (!adminMode) return;
+  excelFileInput.addEventListener("change", event => {
+    if (!adminMode) return;
 
-      const file = e.target.files[0];
-      if (!file) return;
+    const file = event.target.files[0];
+    if (!file) return;
 
-      const reader = new FileReader();
+    const reader = new FileReader();
+    reader.onload = async loadEvent => {
+      isImporting = true;
+      let successCount = 0;
+      let errorCount = 0;
+      let imageErrorCount = 0;
+      let firestoreSaveErrorCount = 0;
+      let matchedImageCount = 0;
+      let extractedImageCount = null;
+      let keywordColumnsFound = false;
+      let keywordRecordCount = 0;
 
-      reader.onload = async function (evt) {
-        // Read workbook and build a simple locations array, then overwrite map markers
-        const data = new Uint8Array(evt.target.result);
-        const workbook = XLSX.read(data, { type: "array" });
-
-        const sheet = workbook.Sheets[workbook.SheetNames[0]];
-        const json = XLSX.utils.sheet_to_json(sheet);
-
-        console.log("📄 Excel file parsed. Overriding map markers (no Firebase writes)", json.length);
-
-        // Map rows to simple {lat, lng, name} entries using existing helper
-        const parsedExcelData = json.map(row => {
-          const coords = extractLatLngFromRow(row);
-          return {
-            lat: coords.lat,
-            lng: coords.ing,
-            name: row.name || row.Name || row.title || ""
-          };
-        }).filter(p => p.lat != null && p.lng != null);
-
-        // Replace the map markers with the uploaded file's locations
-        renderMarkers(parsedExcelData);
-      };
-
-      reader.readAsArrayBuffer(file);
-    });
-  }
-});
-
-// Locate your Excel input event listener (approx line 726)
-window.addEventListener('load', () => {
-  const excelUploadInput = document.getElementById('excelFile');
-  if (!excelUploadInput) return;
-
-  excelUploadInput.addEventListener('change', async (e) => {
-    const files = e.target.files;
-    if (!files || files.length === 0) return;
-
-    console.log("📄 Excel file selected. Processing upload...");
-
-    // 1. Parse your Excel data using your existing parsing function
-    // Replace 'yourExcelParsingFunction' with the actual function name your script uses
-    const parsedExcelRows = yourExcelParsingFunction(files);
-    console.log(`Parsed ${parsedExcelRows.length} rows. Uploading to Firebase...`);
-
-    // 2. Map through every row and save it to your Firestore "places" collection
-    const uploadPromises = parsedExcelRows.map(async (row) => {
       try {
-        // Use the traditional v8 SDK .add() to push a new document
-        await db.collection("places").add({
-          name: row.name || "Unnamed Place",
-          lat: parseFloat(row.lat),
-          ing: parseFloat(row.lng || row.ing || row.longitude), // Keeps your 'ing' database typo consistent
-          description: row.description || "",
-          keyword: row.keyword || [],
-          image: row.image || ["", ""]
+        // Read worksheet rows and extract embedded pictures from the same workbook.
+        const workbookBytes = new Uint8Array(loadEvent.target.result);
+        const workbook = XLSX.read(workbookBytes, { type: "array" });
+        const firstSheetName = workbook.SheetNames[0];
+        const sheet = workbook.Sheets[firstSheetName];
+        const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: "" });
+        const sheetRowOffset = sheet["!ref"]
+          ? XLSX.utils.decode_range(sheet["!ref"]).s.r
+          : 0;
+        const normalizeHeader = value =>
+          String(value).replace(/[\uFEFF\u00A0]/g, " ").trim().toLowerCase();
+        const addressHeaders = ["name", "address", "adres", "naam"];
+        const headerRowIndex = rows
+          .slice(0, 10)
+          .findIndex(cells => cells.some(value => addressHeaders.includes(normalizeHeader(value))));
+        const hasHeader = headerRowIndex >= 0;
+        const headerNames = hasHeader
+          ? rows[headerRowIndex].map(normalizeHeader)
+          : [];
+        const addressColumnIndex = hasHeader
+          ? headerNames.findIndex(header => addressHeaders.includes(header))
+          : 0;
+        const firstDataRow = hasHeader ? headerRowIndex + 1 : 0;
+        const keywordColumnIndexes = hasHeader
+          ? headerNames.reduce((indexes, header, index) => {
+              if (["keyword", "keywords"].includes(header)) indexes.push(index);
+              return indexes;
+            }, [])
+          : [];
+        keywordColumnsFound = keywordColumnIndexes.length > 0;
+        if (keywordColumnsFound) {
+          console.info(`Found ${keywordColumnIndexes.length} keyword column(s) in worksheet "${firstSheetName}".`);
+        } else {
+          console.warn(`No keyword column found in worksheet "${firstSheetName}". Expected a header named "keyword" or "keywords".`);
+        }
+        let imagesByRow;
+        try {
+          imagesByRow = await window.extractWorkbookImages(workbookBytes, firstSheetName);
+        } catch (extractionError) {
+          throw new Error(`Excel picture extraction failed: ${extractionError.message}`);
+        }
+        extractedImageCount = Array.from(imagesByRow.values())
+          .reduce((total, rowImages) => total + rowImages.length, 0);
+        if (!extractedImageCount) {
+          console.warn("No embedded pictures were extracted. Check that the workbook contains pictures anchored to the first worksheet.");
+        }
+        const existingSnapshot = await getDocs(collection(db, "places"));
+        const existingPlaces = new Map();
+
+        // Index saved places by normalized address to update matches instead of duplicating them.
+        existingSnapshot.docs.forEach(docSnap => {
+          const data = docSnap.data();
+          if (data.name) {
+            existingPlaces.set(normalizeAddressKey(data.name), {
+              id: docSnap.id,
+              image: sanitizeImageArray(data.image || data.images || data.img || "")
+            });
+          }
         });
-      } catch (err) {
-        console.error("Error uploading row to Firebase:", err);
+
+        for (let rowNumber = firstDataRow; rowNumber < rows.length; rowNumber++) {
+          const cells = rows[rowNumber] || [];
+          const address = String(cells[addressColumnIndex] || "").trim();
+          if (!address) continue;
+
+          const row = {};
+          if (hasHeader) {
+            headerNames.forEach((header, columnIndex) => {
+              if (header) row[header] = cells[columnIndex];
+            });
+          }
+          row.name = address;
+
+          try {
+            // Use coordinates from the worksheet when available; geocode the address otherwise.
+            let coordinates = extractLatLngFromRow(row);
+            if (coordinates.lat == null || coordinates.ing == null) {
+              const geocoded = await geocodeAddress(address);
+              if (geocoded) coordinates = geocoded;
+            }
+
+            // Associate extracted pictures with this worksheet row and upload them to storage.
+            const imageUrls = [];
+            const worksheetRow = rowNumber + sheetRowOffset;
+            const rowImages = imagesByRow.get(worksheetRow) || [];
+            matchedImageCount += rowImages.length;
+            if (rowImages.length) {
+              console.info(`Mapped ${rowImages.length} workbook image(s) from worksheet row ${worksheetRow + 1} to ${address}.`);
+            }
+            for (const picture of rowImages) {
+              // Preserve existing photos when updating a place, and create a record for new addresses.
+              try {
+                const publicUrl = await uploadImageToSupabase(picture);
+                imageUrls.push(publicUrl);
+                console.info(`✅ Upload succeeded for ${address}: ${picture.name} -> ${publicUrl}`);
+              } catch (uploadError) {
+                imageErrorCount++;
+                console.error(`❌ Supabase upload failed for ${address} (${picture.name}):`, uploadError);
+              }
+            }
+
+            const descriptionKey = headerNames.find(header => ["description", "beschrijving", "omschrijving"].includes(header));
+            const keywords = normalizeKeywordList(
+              ...keywordColumnIndexes.map(columnIndex => cells[columnIndex])
+            );
+            const place = {
+              name: address,
+              description: descriptionKey ? row[descriptionKey] || "" : "",
+              lat: parseCoord(coordinates.lat),
+              ing: parseCoord(coordinates.ing),
+              ...(keywordColumnIndexes.length ? { keyword: keywords } : {})
+            };
+            const normalizedAddress = normalizeAddressKey(address);
+            const existingPlace = existingPlaces.get(normalizedAddress);
+            const existingImages = sanitizeImageArray(existingPlace ? existingPlace.image : []);
+            const mergedImages = [...new Set([...existingImages, ...imageUrls])];
+
+            if (existingPlace) {
+              place.image = mergedImages;
+            } else {
+              place.image = imageUrls;
+            }
+
+            try {
+              if (existingPlace) {
+                await updateDoc(doc(db, "places", existingPlace.id), place);
+                existingPlace.image = place.image;
+                console.info(`✅ Saved ${place.image.length} image URL(s) to Firestore for ${address}: ${place.image.join(", ")}`);
+              } else {
+                const docRef = await addDoc(collection(db, "places"), place);
+                existingPlaces.set(normalizedAddress, { id: docRef.id, image: place.image });
+                console.info(`✅ Added new Firestore place ${address} with ${place.image.length} image URL(s): ${place.image.join(", ")}`);
+              }
+            } catch (saveError) {
+              errorCount++;
+              firestoreSaveErrorCount++;
+              console.error(`❌ Firestore save failed for ${address}:`, saveError);
+              continue;
+            }
+
+            if (imageUrls.length === 0) {
+              console.warn(`⚠️ No valid image URL(s) were uploaded for ${address}; the place was still saved without new photos.`);
+            }
+
+            successCount++;
+            if (keywords.length) keywordRecordCount++;
+          } catch (error) {
+            errorCount++;
+            console.error(`Import failed for ${address}:`, error);
+          }
+        }
+
+        await removeDuplicatePlaces();
+      } catch (error) {
+        errorCount++;
+        console.error("Workbook import failed:", error);
+        alert(`Workbook import failed: ${error.message}`);
+      } finally {
+        // Resume live rendering and report the import outcome, including partial failures.
+        isImporting = false;
+        await loadPlaces();
+        excelFileInput.value = "";
+        console.log(`Import complete. Extracted pictures: ${typeof extractedImageCount === "number" ? extractedImageCount : "unavailable"}; matched workbook images: ${matchedImageCount}; places saved: ${successCount}; places saved with keywords: ${keywordRecordCount}; row/save errors: ${errorCount}; Firestore save errors: ${firestoreSaveErrorCount}; upload errors: ${imageErrorCount}.`);
+        const importWarnings = [];
+        if (!keywordColumnsFound) {
+          importWarnings.push('No "keyword" or "keywords" column was detected in the first worksheet, so no keywords were imported.');
+        } else if (keywordRecordCount === 0) {
+          importWarnings.push("Keyword columns were detected, but no non-empty keywords were saved. Check the header row and cell values.");
+        }
+        if (typeof extractedImageCount === "number" && extractedImageCount === 0) {
+          importWarnings.push("No embedded pictures were extracted from the first worksheet.");
+        } else if (typeof extractedImageCount === "number" && matchedImageCount < extractedImageCount) {
+          importWarnings.push(`${extractedImageCount - matchedImageCount} extracted picture(s) did not match a non-empty address row.`);
+        }
+        if (imageErrorCount) {
+          importWarnings.push(`${imageErrorCount} picture upload(s) failed; existing images were kept.`);
+        }
+        if (firestoreSaveErrorCount) {
+          importWarnings.push(`${firestoreSaveErrorCount} Firestore save(s) failed. See the browser console for the affected addresses and errors.`);
+        }
+        if (successCount) {
+          console.info(`✅ Excel import finished: ${successCount} address row(s) saved successfully.`);
+        }
+        if (imageErrorCount || firestoreSaveErrorCount || importWarnings.length) {
+          alert(`Imported ${successCount} address row(s). ${importWarnings.join(" ")}`);
+        }
       }
-    });
+    };
 
-    // Wait for all rows to successfully arrive at Firebase
-    await Promise.all(uploadPromises);
-    console.log("🚀 All rows saved to Firebase successfully!");
-
-    // 3. Clear your Excel input field so it resets
-    e.target.value = "";
-
-    // 4. Force a clean database refresh to download the records and display them on Leaflet
-    await loadPlaces();
+    reader.readAsArrayBuffer(file);
   });
 });
  
-// ===== INIT =====
+// ===== APPLICATION STARTUP =====
 window.addEventListener("load", () => {
   console.log("Page loaded - initializing app");
   loadPlaces();
-  // Also perform a one-shot load to populate the simple marker layer
-  loadFromFirebase();
+  loadSharedKeywords();
   updateUI();
 
   setTimeout(() => {
@@ -802,7 +1303,7 @@ window.addEventListener("load", () => {
   }, 100);
 });
 
-// ===== EXCEL GEOCODING IMPORT (moved from app.js into javascript.js)
+// ===== EXCEL GEOCODING HELPERS =====
 // Uses the existing `excelFile` input and the same Leaflet `map` instance.
 let excelMarkers = [];
 let excelBounds = L.latLngBounds();
@@ -813,52 +1314,16 @@ function clearExcelMarkers() {
   excelBounds = L.latLngBounds();
 }
 
-// Render an array of simple locations onto the map, replacing the markerLayerGroup contents
-function renderMarkers(locationsArray) {
-  markerLayerGroup.clearLayers();
-  const bounds = L.latLngBounds();
-
-  locationsArray.forEach(place => {
-    if (place && place.lat != null && place.lng != null) {
-      const marker = L.marker([place.lat, place.lng]);
-      marker.bindPopup(`<b>${place.name || 'Unnamed Place'}</b>`);
-      markerLayerGroup.addLayer(marker);
-      bounds.extend([place.lat, place.lng]);
-    }
-  });
-
-  if (bounds.isValid()) {
-    try { map.fitBounds(bounds, { maxZoom: 16 }); } catch (e) { /* ignore */ }
-  }
-}
-
-// Simple one-shot Firebase loader (uses existing `db` instance) — useful alongside your realtime `loadPlaces()`
-async function loadFromFirebase() {
-  try {
-    const snapshot = await db.collection("places").get();
-    const firebasePlaces = [];
-    snapshot.forEach(doc => {
-      const data = doc.data();
-      firebasePlaces.push({
-        lat: data.lat,
-        lng: data.ing, // matches your stored 'ing' typo
-        name: data.name
-      });
-    });
-
-    console.log("Loaded automatically from Firebase:", firebasePlaces);
-    renderMarkers(firebasePlaces);
-  } catch (error) {
-    console.error("Firebase read failed. Check your security rules:", error);
-  }
-}
-
 async function geocodeAddress(address) {
   const searchAddress = address;
   const encodedAddress = encodeURIComponent(searchAddress);
 
   const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&q=${encodedAddress}&countrycodes=be&limit=1`;
+
   try {
+    // Wait 1 second before each request to respect Nominatim's rate limit
+    await new Promise(resolve => setTimeout(resolve, 1000));
+
     const response = await fetch(url);
 
     if (!response.ok) {
@@ -871,8 +1336,6 @@ async function geocodeAddress(address) {
       console.warn("No coordinates found for:", address);
       return null;
     }
-console.log("🗺️ Nominatim RAW:", data[0].lat, data[0].lon);
-console.log("🗺️ Nominatim PARSED:", parseFloat(data[0].lat), parseFloat(data[0].lon));
 
     return {
       lat: parseFloat(data[0].lat),
@@ -884,7 +1347,8 @@ console.log("🗺️ Nominatim PARSED:", parseFloat(data[0].lat), parseFloat(dat
     return null;
   }
 }
-// After getting Nominatim results, validate the city matches
+
+// ===== GEOCODE RESULT VALIDATION =====
 function validateGeocodeResult(results, expectedCity) {
   // Try to find a result where display_name contains the expected city
   const match = results.find(r => 
@@ -897,3 +1361,39 @@ function validateGeocodeResult(results, expectedCity) {
   // (fallback strategy)
   return null;
 }
+
+window.confirmAdd = confirmAdd;
+window.closeAddModal = closeAddModal;
+window.confirmEdit = confirmEdit;
+window.closeEditModal = closeEditModal;
+window.login = login;
+window.logout = logout;
+
+// ===== SIDEBAR COLLAPSE CONTROL =====
+const sidebar = document.getElementById("sidebar");
+const toggleSidebar = document.getElementById("toggle-sidebar");
+
+toggleSidebar.addEventListener("click", () => {
+    const isCollapsed = sidebar.classList.toggle("collapsed");
+
+    toggleSidebar.textContent = isCollapsed ? "▶" : "◀";
+    toggleSidebar.setAttribute("aria-expanded", String(!isCollapsed));
+    toggleSidebar.setAttribute(
+        "aria-label",
+        isCollapsed ? "Menu openen" : "Menu verbergen"
+    );
+
+    if (window.innerWidth > 480) {
+        toggleSidebar.style.left = isCollapsed ? "0" : "250px";
+    }
+});
+// ===== ADMIN MENU TOGGLE =====
+const adminMenuToggle = document.getElementById("adminMenuToggle");
+const adminMenuContent = document.getElementById("adminMenuContent");
+
+adminMenuToggle.addEventListener("click", () => {
+    const isOpen = adminMenuContent.style.display !== "none";
+
+    adminMenuContent.style.display = isOpen ? "none" : "block";
+    adminMenuToggle.setAttribute("aria-expanded", !isOpen);
+});
