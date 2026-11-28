@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html>
+<html lang="nl">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -9,7 +9,7 @@
   </title>
 
   <!-- ===== LEAFLET STYLES ===== -->
-  <link rel="stylesheet" href=https://unpkg.com/leaflet@1.9.4/dist/leaflet.css>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 
   <!-- ===== APP STYLES ===== -->
   <link rel="stylesheet" href="style.css">
@@ -34,32 +34,32 @@
   <!-- ===== ADD LOCATION MODAL ===== -->
   <div id="addModal" style="display:none; position:fixed; top:20%; left:50%; transform:translateX(-50%); background:white; padding:20px; border:1px solid #ccc; z-index:9999; width:300px;">
 
-    <h3>Add Location</h3>
+    <h3>Locatie toevoegen</h3>
 
     <input id="m_name" placeholder="Naam"><br><br>
-    <input id="m_lat" placeholder="Latitude"><br><br>
-    <input id="m_ing" placeholder="Longitude"><br><br>
+    <input id="m_lat" placeholder="Breedtegraad"><br><br>
+    <input id="m_ing" placeholder="Lengtegraad"><br><br>
     <input id="m_desc" placeholder="Beschrijving"><br><br>
-    <input id="m_img" placeholder="Image URL"><br><br>
-    <input id="m_keywords" placeholder="Keywords (komma)"><br><br>
+    <input id="m_img" placeholder="Afbeelding URL"><br><br>
+    <input id="m_keywords" placeholder="Trefwoorden (komma)"><br><br>
 
-    <button onclick="confirmAdd()">confirm</button>
-    <button onclick="closeAddModal()">close</button>
+    <button onclick="confirmAdd()">Bevestigen</button>
+    <button onclick="closeAddModal()">Sluiten</button>
 
   </div>
 
   <!-- ===== EDIT LOCATION MODAL ===== -->
   <div id="editModal" style="display:none;">
 
-    <input id="e_name" placeholder="Name">
-    <input id="e_lat" placeholder="Latitude">
-    <input id="e_ing" placeholder="Longitude">
-    <input id="e_desc" placeholder="Description">
-    <input id="e_img" placeholder="Image URL">
-    <input id="e_keywords" placeholder="Keywords (comma)">
+    <input id="e_name" placeholder="Naam">
+    <input id="e_lat" placeholder="Breedtegraad">
+    <input id="e_ing" placeholder="Lengtegraad">
+    <input id="e_desc" placeholder="Beschrijving">
+    <input id="e_img" placeholder="Afbeelding URL">
+    <input id="e_keywords" placeholder="Trefwoorden (komma)">
     
-    <button onclick="confirmEdit()">confirm</button>
-    <button onclick="closeEditModal()">close</button>
+    <button onclick="confirmEdit()">Bevestigen</button>
+    <button onclick="closeEditModal()">Sluiten</button>
   </div>
 
   <!-- ===== KEYWORD SEARCH ===== -->
@@ -69,7 +69,7 @@
     <details id="keywordDropdown">
         <summary>Selecteer trefwoorden</summary>
         <div id="keywordOptions" class="keyword-options">
-            <!-- Keywords will be added dynamically -->
+            <!-- Trefwoorden worden dynamisch toegevoegd -->
         </div>
     </details>
 </div>
@@ -117,18 +117,18 @@
         <!-- ===== ADMIN AUTHENTICATION ===== -->
         <div id="loginForm">
             <input type="password" id="password" placeholder="Wachtwoord" />
-            <button id="loginBtn" type="button" onclick="login()">log in</button>
+            <button id="loginBtn" type="button" onclick="login()">Inloggen</button>
         </div>
 
         <button id="logoutBtn" onclick="logout()" style="display:none;">
-            log out
+            Uitloggen
         </button>
 
     </div>
 </div>
   <!-- ===== ADMIN LOCATION CONTROLS ===== -->
-  <button id="addBtn">add</button>
-  <button id="pickMapBtn">pick location</button>
+  <button id="addBtn">Toevoegen</button>
+  <button id="pickMapBtn">Locatie kiezen</button>
   <!-- ===== PLACE LIST AND DETAILS ===== -->
   <div id="list"></div>
   <div id="details"></div>
@@ -137,7 +137,7 @@
 
     <!-- ===== MAP AREA ===== -->
     <button id="locateMe" type="button">
-    Show my location
+    Mijn locatie tonen
 </button>
     <div id="map"></div>
 
@@ -146,7 +146,7 @@
   <!-- ===== EXTERNAL LIBRARIES ===== -->
 
   <!-- ===== LEAFLET MAP ENGINE ===== -->
-  <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 
   <!-- ===== FUZZY SEARCH ===== -->
   <script src="https://cdn.jsdelivr.net/npm/fuse.js@6.6.2"></script>

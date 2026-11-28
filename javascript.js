@@ -62,7 +62,7 @@ async function removeDuplicatePlaces() {
   console.log("📋 Firebase documents:", snapshot.size);
   console.log("🗑️ Duplicates found:", duplicates.length);
 
-  // Delete duplicates
+  // Dubbele locaties verwijderen
   for (const duplicateId of duplicates) {
     try {
       await deleteDoc(doc(db, "places", duplicateId));
@@ -236,7 +236,7 @@ function extractLatLngFromRow(row) {
 
 // ===== FIRESTORE PLACE SYNC =====
 function loadPlaces() {
-  console.log("Loading places...");
+  console.log("Locaties worden geladen...");
   console.log("🔥 loadPlaces() CALLED");
   // FIX: Collection changed from "locations" to "places" to match your add/edit methods
   onSnapshot(collection(db, "places"), (snapshot) => {
@@ -248,9 +248,9 @@ function loadPlaces() {
       }
 
       if (!snapshot || snapshot.size === 0) {
-        console.warn("No documents found in Firebase path! Check your collection name.");
+        console.warn("Geen documenten gevonden in het Firebase-pad! Controleer de collectie naam.");
         initFuse();
-        renderPlaces(places);
+        applyPlaceFilters();
         return;
       }
 
@@ -296,7 +296,7 @@ marker.on("click", () => {
 
 markers.push(marker);
       } else {
-          console.warn(`Place ID ${doc.id} skipped: Invalid coordinates`, data);
+          console.warn(`Locatie-ID ${doc.id} overgeslagen: Ongeldige coördinaten`, data);
       }
 
       return place;
@@ -410,8 +410,35 @@ async function deleteSharedKeyword(keywordId) {
 const map = L.map('map').setView([51.2194, 4.4025], 13);
 
 L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-    attribution: '&copy; OpenStreetMap contributors'
+    attribution: '&copy; OpenStreetMap-bijdragers'
 }).addTo(map);
+
+let mapResizeFrame = null;
+function scheduleMapResize() {
+  if (mapResizeFrame !== null) {
+    cancelAnimationFrame(mapResizeFrame);
+  }
+
+  mapResizeFrame = requestAnimationFrame(() => {
+    mapResizeFrame = null;
+    map.invalidateSize({ pan: false });
+  });
+}
+
+function updateAppHeight() {
+  const viewportHeight = window.visualViewport?.height ?? window.innerHeight;
+  document.documentElement.style.setProperty("--app-height", `${viewportHeight}px`);
+  scheduleMapResize();
+}
+
+updateAppHeight();
+window.addEventListener("resize", updateAppHeight);
+window.addEventListener("orientationchange", updateAppHeight);
+window.visualViewport?.addEventListener("resize", updateAppHeight);
+
+if ("ResizeObserver" in window) {
+  new ResizeObserver(scheduleMapResize).observe(document.getElementById("map"));
+}
 
 map.on("click", function(e) {
     if (!adminMode || !isAdding) return;
@@ -431,7 +458,7 @@ let locationWatcher = null;
 // Red version of the original Leaflet pin
 const redLocationIcon = L.icon({
     iconUrl: "https://raw.githubusercontent.com/pointhi/leaflet-color-markers/master/img/marker-icon-red.png",
-    shadowUrl: "https://cdnjs.cloudflare.com/ajax/libs/leaflet/0.7.7/images/marker-shadow.png",
+    shadowUrl: "https://unpkg.com/leaflet@1.9.4/dist/images/marker-shadow.png",
     iconSize: [25, 41],
     iconAnchor: [12, 41],
     popupAnchor: [1, -34],
@@ -440,7 +467,7 @@ const redLocationIcon = L.icon({
 
 document.getElementById("locateMe").addEventListener("click", function () {
     if (!navigator.geolocation) {
-        alert("Your browser does not support location sharing.");
+        alert("Je browser ondersteunt het delen van je locatie niet.");
         return;
     }
 
@@ -456,7 +483,7 @@ document.getElementById("locateMe").addEventListener("click", function () {
             const location = [lat, lng];
 
             const popupContent =
-                `You are here<br>Accuracy radius: ±${Math.round(accuracy)} metres`;
+                `Je bevindt je hier<br>Nauwkeurigheidsstraal: ±${Math.round(accuracy)} meter`;
 
             if (!myLocationMarker) {
                 myLocationMarker = L.marker(location, {
@@ -485,11 +512,11 @@ document.getElementById("locateMe").addEventListener("click", function () {
         },
         function (error) {
             if (error.code === 1) {
-                alert("Please allow location access in your browser.");
+                alert("Sta locatietoegang toe in je browser.");
             } else if (error.code === 2) {
-                alert("Your location is currently unavailable.");
+                alert("Je locatie is momenteel niet beschikbaar.");
             } else {
-                alert("Getting your location took too long. Please try again.");
+                alert("Het bepalen van je locatie duurde te lang. Probeer het opnieuw.");
             }
 
             if (locationWatcher !== null) {
@@ -610,12 +637,12 @@ function buildGalleryHtml(imageUrls) {
 
   const safeUrls = imageUrls.map(String);
   const dots = safeUrls.map((url, index) => `
-    <button type="button" class="gallery-dot ${index === 0 ? "active" : ""}" data-index="${index}" data-url="${url}" aria-label="Go to image ${index + 1}"></button>
+    <button type="button" class="gallery-dot ${index === 0 ? "active" : ""}" data-index="${index}" data-url="${url}" aria-label="Ga naar afbeelding ${index + 1}"></button>
   `).join("");
 
   return `
     <div class="image-gallery" data-current="0" data-total="${safeUrls.length}">
-      <img class="gallery-main-image" src="${safeUrls[0]}" alt="Image 1" onerror="this.style.display='none'">
+      <img class="gallery-main-image" src="${safeUrls[0]}" alt="Afbeelding 1" onerror="this.style.display='none'">
       <div class="gallery-dots">${dots}</div>
     </div>
   `;
@@ -645,7 +672,7 @@ function setGalleryIndex(gallery, index) {
   if (mainImage && imageUrls.length) {
     const imageUrl = imageUrls[safeIndex];
     mainImage.src = imageUrl;
-    mainImage.alt = `Image ${safeIndex + 1}`;
+    mainImage.alt = `Afbeelding ${safeIndex + 1}`;
     mainImage.style.display = "block";
   }
 
@@ -710,8 +737,8 @@ function showDetails(place) {
         <p>${place.description || ""}</p>
 
         ${adminMode ? `
-          <button class="popup-edit-btn">Edit</button>
-          <button class="popup-delete-btn">Delete</button>
+          <button class="popup-edit-btn">Bewerken</button>
+          <button class="popup-delete-btn">Verwijderen</button>
         ` : ""}
       </div>
     `;
@@ -769,7 +796,7 @@ function startMapPick() {
   if (!adminMode) return;
 
   isAdding = true;
-  alert("Click a location on the map.");
+  alert("Klik op een locatie op de kaart.");
 }
 function confirmAdd() {
   const name = document.getElementById("m_name").value;
@@ -800,7 +827,7 @@ function confirmAdd() {
   if (!fuse) initFuse();
   else fuse.setCollection(places);
 
-  renderPlaces(places);
+  applyPlaceFilters();
 
 });
 
@@ -919,6 +946,12 @@ function updateUI() {
 
 // ===== PLACE LIST RENDERING =====
 function renderPlaces(list) {
+  const hasActiveSearch =
+    streetSearchInput.value.trim() !== "" ||
+    keywordOptionsContainer.querySelector('input[type="checkbox"]:checked') !== null;
+
+  listContainer.classList.toggle("hidden", !hasActiveSearch);
+
   console.log(
     "renderPlaces called with:",
     Array.isArray(list) ? list.length : typeof list,
@@ -948,7 +981,7 @@ function renderPlaces(list) {
 
   list.forEach(place => {
 
-    // Add to list first
+    // Voeg eerst toe aan de lijst
     const item = document.createElement("div");
     item.textContent = place.name;
     item.onclick = () => showDetails(place);
@@ -974,6 +1007,8 @@ function renderPlaces(list) {
 
     markers.push(marker);
   });
+
+  scheduleMapResize();
 }
 
 // ===== SEARCH =====
@@ -1048,10 +1083,10 @@ async function logout() {
 // ===== SUPABASE IMAGE STORAGE =====
 async function uploadImageToSupabase(image) {
   if (!auth.currentUser) {
-    throw new Error("Sign in with the Firebase admin account before uploading pictures.");
+    throw new Error("Log in met het Firebase-beheerdersaccount voordat je foto's uploadt.");
   }
   if (SUPABASE_PUBLISHABLE_KEY === "PASTE_SUPABASE_PUBLISHABLE_KEY_HERE") {
-    throw new Error("Set SUPABASE_PUBLISHABLE_KEY in javascript.js to the Supabase publishable key.");
+    throw new Error("Vul in javascript.js de Supabase-publicatiesleutel in bij SUPABASE_PUBLISHABLE_KEY.");
   }
 
   const filePath = `places/${crypto.randomUUID()}-${image.name}`;
@@ -1131,7 +1166,7 @@ window.addEventListener("load", () => {
         if (keywordColumnsFound) {
           console.info(`Found ${keywordColumnIndexes.length} keyword column(s) in worksheet "${firstSheetName}".`);
         } else {
-          console.warn(`No keyword column found in worksheet "${firstSheetName}". Expected a header named "keyword" or "keywords".`);
+          console.warn(`Geen trefwoordkolom gevonden in werkblad "${firstSheetName}". Verwacht werd een kop genaamd "keyword" of "keywords".`);
         }
         let imagesByRow;
         try {
@@ -1142,7 +1177,7 @@ window.addEventListener("load", () => {
         extractedImageCount = Array.from(imagesByRow.values())
           .reduce((total, rowImages) => total + rowImages.length, 0);
         if (!extractedImageCount) {
-          console.warn("No embedded pictures were extracted. Check that the workbook contains pictures anchored to the first worksheet.");
+          console.warn("Er zijn geen ingesloten afbeeldingen opgehaald. Controleer of het werkboek afbeeldingen bevat die aan het eerste werkblad zijn gekoppeld.");
         }
         const existingSnapshot = await getDocs(collection(db, "places"));
         const existingPlaces = new Map();
@@ -1239,7 +1274,7 @@ window.addEventListener("load", () => {
             }
 
             if (imageUrls.length === 0) {
-              console.warn(`⚠️ No valid image URL(s) were uploaded for ${address}; the place was still saved without new photos.`);
+              console.warn(`⚠️ Er zijn geen geldige afbeeldings-URL's geüpload voor ${address}; de locatie is zonder nieuwe foto's opgeslagen.`);
             }
 
             successCount++;
@@ -1254,7 +1289,7 @@ window.addEventListener("load", () => {
       } catch (error) {
         errorCount++;
         console.error("Workbook import failed:", error);
-        alert(`Workbook import failed: ${error.message}`);
+        alert(`Het importeren van het werkboek is mislukt: ${error.message}`);
       } finally {
         // Resume live rendering and report the import outcome, including partial failures.
         isImporting = false;
@@ -1263,26 +1298,26 @@ window.addEventListener("load", () => {
         console.log(`Import complete. Extracted pictures: ${typeof extractedImageCount === "number" ? extractedImageCount : "unavailable"}; matched workbook images: ${matchedImageCount}; places saved: ${successCount}; places saved with keywords: ${keywordRecordCount}; row/save errors: ${errorCount}; Firestore save errors: ${firestoreSaveErrorCount}; upload errors: ${imageErrorCount}.`);
         const importWarnings = [];
         if (!keywordColumnsFound) {
-          importWarnings.push('No "keyword" or "keywords" column was detected in the first worksheet, so no keywords were imported.');
+          importWarnings.push('Er is in het eerste werkblad geen kolom "keyword" of "keywords" gevonden, dus er zijn geen trefwoorden geïmporteerd.');
         } else if (keywordRecordCount === 0) {
-          importWarnings.push("Keyword columns were detected, but no non-empty keywords were saved. Check the header row and cell values.");
+          importWarnings.push("Er zijn trefwoordkolommen gevonden, maar er zijn geen trefwoorden met inhoud opgeslagen. Controleer de koprij en celwaarden.");
         }
         if (typeof extractedImageCount === "number" && extractedImageCount === 0) {
-          importWarnings.push("No embedded pictures were extracted from the first worksheet.");
+          importWarnings.push("Er zijn geen ingesloten afbeeldingen uit het eerste werkblad gehaald.");
         } else if (typeof extractedImageCount === "number" && matchedImageCount < extractedImageCount) {
-          importWarnings.push(`${extractedImageCount - matchedImageCount} extracted picture(s) did not match a non-empty address row.`);
+          importWarnings.push(`${extractedImageCount - matchedImageCount} opgehaalde afbeelding(en) kwamen niet overeen met een adresregel met inhoud.`);
         }
         if (imageErrorCount) {
-          importWarnings.push(`${imageErrorCount} picture upload(s) failed; existing images were kept.`);
+          importWarnings.push(`${imageErrorCount} foto-upload(s) mislukt; bestaande afbeeldingen zijn behouden.`);
         }
         if (firestoreSaveErrorCount) {
-          importWarnings.push(`${firestoreSaveErrorCount} Firestore save(s) failed. See the browser console for the affected addresses and errors.`);
+          importWarnings.push(`${firestoreSaveErrorCount} Firestore-opslagbewerkingen mislukt. Bekijk de browserconsole voor de betreffende adressen en fouten.`);
         }
         if (successCount) {
           console.info(`✅ Excel import finished: ${successCount} address row(s) saved successfully.`);
         }
         if (imageErrorCount || firestoreSaveErrorCount || importWarnings.length) {
-          alert(`Imported ${successCount} address row(s). ${importWarnings.join(" ")}`);
+          alert(`${successCount} adresregel(s) geïmporteerd. ${importWarnings.join(" ")}`);
         }
       }
     };
@@ -1298,9 +1333,7 @@ window.addEventListener("load", () => {
   loadSharedKeywords();
   updateUI();
 
-  setTimeout(() => {
-    map.invalidateSize();
-  }, 100);
+  scheduleMapResize();
 });
 
 // ===== EXCEL GEOCODING HELPERS =====
@@ -1327,13 +1360,13 @@ async function geocodeAddress(address) {
     const response = await fetch(url);
 
     if (!response.ok) {
-      throw new Error(`Geocoding request failed: ${response.status}`);
+      throw new Error(`Geocodering is mislukt: ${response.status}`);
     }
 
     const data = await response.json();
 
     if (data.length === 0) {
-      console.warn("No coordinates found for:", address);
+      console.warn("Geen coördinaten gevonden voor:", address);
       return null;
     }
 
@@ -1343,7 +1376,7 @@ async function geocodeAddress(address) {
     };
 
   } catch (error) {
-    console.error("Geocoding failed for:", address, error);
+    console.error("Geocodering mislukt voor:", address, error);
     return null;
   }
 }
@@ -1382,6 +1415,7 @@ toggleSidebar.addEventListener("click", () => {
         "aria-label",
         isCollapsed ? "Menu openen" : "Menu verbergen"
     );
+    scheduleMapResize();
 
     if (window.innerWidth > 480) {
         toggleSidebar.style.left = isCollapsed ? "0" : "250px";

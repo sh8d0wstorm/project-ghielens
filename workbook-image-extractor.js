@@ -46,20 +46,20 @@
     const parseXml = (text, path) => {
       const xml = parser.parseFromString(text, "application/xml");
       const parserError = xml.getElementsByTagName("parsererror")[0];
-      if (parserError) throw new Error(`Invalid XML in ${path}: ${parserError.textContent}`);
+      if (parserError) throw new Error(`Ongeldige XML in ${path}: ${parserError.textContent}`);
       return xml;
     };
     const readXml = async path => {
       const file = zip.file(path);
-      if (!file) throw new Error(`Workbook relationship points to missing file: ${path}`);
+      if (!file) throw new Error(`De werkboekrelatie verwijst naar een ontbrekend bestand: ${path}`);
       return parseXml(await file.async("text"), path);
     };
     const addImageForRow = async (rowNumber, imagePath) => {
       const imageFile = zip.file(imagePath);
-      if (!imageFile) throw new Error(`Embedded image file not found: ${imagePath}`);
+      if (!imageFile) throw new Error(`Ingesloten afbeeldingsbestand niet gevonden: ${imagePath}`);
 
       const imageBytes = await imageFile.async("uint8array");
-      if (!imageBytes.length) throw new Error(`Embedded image file is empty: ${imagePath}`);
+      if (!imageBytes.length) throw new Error(`Het ingesloten afbeeldingsbestand is leeg: ${imagePath}`);
 
       const extension = imagePath.split(".").pop().toLowerCase();
       const image = {
@@ -76,7 +76,7 @@
     const sheetElement = xmlElementsByName(workbookXml, "sheet")
       .find(element => element.getAttribute("name") === firstSheetName);
     const sheetTarget = sheetElement && workbookRelationships.get(xmlAttributeByName(sheetElement, "id"));
-    if (!sheetTarget) throw new Error(`Could not resolve worksheet "${firstSheetName}" in the workbook.`);
+    if (!sheetTarget) throw new Error(`Werkblad "${firstSheetName}" kon niet worden gevonden in het werkboek.`);
 
     const sheetPath = resolveZipPath(workbookPath, sheetTarget);
     const sheetXml = await readXml(sheetPath);
@@ -117,10 +117,10 @@
 
         const futureEntry = futureMetadataEntries[Number(richValueReference.getAttribute("v"))];
         const richValueBlock = futureEntry && xmlElementsByName(futureEntry, "rvb")[0];
-        if (!richValueBlock) throw new Error(`Missing rich-value metadata for cell ${cell.getAttribute("r")}.`);
+        if (!richValueBlock) throw new Error(`Ontbrekende rich-value-metagegevens voor cel ${cell.getAttribute("r")}.`);
 
         const richValue = richValues[Number(richValueBlock.getAttribute("i"))];
-        if (!richValue) throw new Error(`Missing rich-value entry for cell ${cell.getAttribute("r")}.`);
+        if (!richValue) throw new Error(`Ontbrekende rich-value-inhoud voor cel ${cell.getAttribute("r")}.`);
 
         const structure = structures[Number(richValue.getAttribute("s"))];
         const structureKeys = directChildren(structure, "k");
@@ -134,11 +134,11 @@
         const imageRelationship = relatedImages[imageIdentifier];
         const relationshipId = imageRelationship && xmlAttributeByName(imageRelationship, "id");
         const imageTarget = relationshipId && richValueRelationshipFiles.get(relationshipId);
-        if (!imageTarget) throw new Error(`Could not resolve in-cell picture for cell ${cell.getAttribute("r")}.`);
+        if (!imageTarget) throw new Error(`De afbeelding in cel ${cell.getAttribute("r")} kon niet worden gevonden.`);
 
         const cellReference = cell.getAttribute("r");
         const rowMatch = cellReference && cellReference.match(/\d+$/);
-        if (!rowMatch) throw new Error(`Invalid worksheet cell reference: ${cellReference}`);
+        if (!rowMatch) throw new Error(`Ongeldige celverwijzing in het werkblad: ${cellReference}`);
 
         const imagePath = resolveZipPath(richValueRelationshipsPath, imageTarget);
         await addImageForRow(Number(rowMatch[0]) - 1, imagePath);
@@ -151,7 +151,7 @@
       const sheetRelationshipsPath = sheetPath.replace(/([^/]+)$/, "_rels/$1.rels");
       const sheetRelationships = readRelationships(await readXml(sheetRelationshipsPath));
       const drawingTarget = sheetRelationships.get(xmlAttributeByName(drawingElement, "id"));
-      if (!drawingTarget) throw new Error(`Could not resolve the picture drawing for worksheet "${firstSheetName}".`);
+      if (!drawingTarget) throw new Error(`De tekening met afbeeldingen in werkblad "${firstSheetName}" kon niet worden gevonden.`);
 
       const drawingPath = resolveZipPath(sheetPath, drawingTarget);
       const drawingXml = await readXml(drawingPath);
@@ -169,11 +169,11 @@
           const blip = xmlElementsByName(anchor, "pic")[0]
             && xmlElementsByName(xmlElementsByName(anchor, "pic")[0], "blip")[0];
           if (!rowElement || !blip) {
-            throw new Error("Found an embedded picture without a usable worksheet row anchor.");
+            throw new Error("Er is een ingesloten afbeelding gevonden zonder bruikbaar rijanker in het werkblad.");
           }
 
           const imageTarget = drawingRelationships.get(xmlAttributeByName(blip, "embed"));
-          if (!imageTarget) throw new Error("Found an embedded picture without a media-file relationship.");
+          if (!imageTarget) throw new Error("Er is een ingesloten afbeelding gevonden zonder koppeling naar een mediabestand.");
 
           const imagePath = resolveZipPath(drawingPath, imageTarget);
           // Excel row indexes in OOXML start at zero; callers use the same worksheet index.
